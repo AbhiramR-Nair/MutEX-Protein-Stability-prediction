@@ -1,0 +1,7 @@
+# ESM-2 150M (640-dim). A GPU is strongly recommended from here up.
+defaults: base.yaml
+name: mutex-esm2-150m
+
+embedding:
+  esm_model: "150M"
+  batch_size: 16

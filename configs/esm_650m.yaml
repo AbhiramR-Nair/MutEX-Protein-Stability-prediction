@@ -1,0 +1,11 @@
+# ESM-2 650M (1280-dim): the model behind the published v1 results.
+# Embedding the full dataset needs a GPU. On CPU, keep subset_size small.
+defaults: base.yaml
+name: mutex-esm2-650m
+
+embedding:
+  esm_model: "650M"
+  batch_size: 8
+
+training:
+  batch_size: 64

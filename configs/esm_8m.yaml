@@ -1,0 +1,7 @@
+# ESM-2 8M (320-dim). The default: trainable end to end on a laptop CPU.
+defaults: base.yaml
+name: mutex-esm2-8m
+
+embedding:
+  esm_model: "8M"
+  batch_size: 32
