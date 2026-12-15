@@ -1,0 +1,13 @@
+# Install with: pip install -r requirements.txt
+# Torch: the default wheel is CPU-only, which is what the laptop pipeline needs.
+# For a CUDA machine, install torch from https://pytorch.org first, then this file.
+numpy>=1.24
+pandas>=2.0
+scipy>=1.10
+torch>=2.0
+fair-esm==2.0.0
+h5py>=3.8
+tqdm>=4.65
+matplotlib>=3.7
+PyYAML>=6.0
+streamlit>=1.30

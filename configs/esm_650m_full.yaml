@@ -1,0 +1,7 @@
+# ESM-2 650M over the complete cleaned dataset (~375k mutations).
+# GPU only: this is weeks of compute on a laptop CPU.
+defaults: esm_650m.yaml
+name: mutex-esm2-650m-full
+
+data:
+  subset_size: null

@@ -1,0 +1,50 @@
+# Shared defaults for every MutEX run.
+# Model-specific configs inherit from this file with `defaults: base.yaml`.
+
+name: mutex
+
+data:
+  # Zenodo record for Tsuboyama et al. 2023 (K50 mega-scale stability data).
+  zenodo_record: "7992926"
+  raw_filename: K50_dG_Dataset1_Dataset2.csv
+  raw_dir: data/raw
+  processed_dir: data/processed
+  cleaned_filename: k50_cleaned.csv
+  stability_threshold: 0.0
+  # Cluster-balanced subset. Set to null for the full ~375k mutations.
+  subset_size: 50000
+  subset_seed: 42
+
+embedding:
+  esm_model: "8M"
+  num_layers_to_average: 4
+  batch_size: 16
+  device: auto
+  output_dir: data/embeddings
+  chunk_size: 512
+  # true only to reproduce the published v1 numbers, which embedded the
+  # residue after the mutated one. See docs/PIPELINE.md.
+  legacy_position_offset: false
+
+model:
+  variant: model_2
+  attention_kernel: 9
+  hidden_dims: [512, 256, 128]
+  dropout_rate: 0.3
+
+training:
+  lr_phase1: 0.0003
+  lr_phase2: 0.00001
+  epochs_phase1: 30
+  epochs_phase2: 20
+  batch_size: 128
+  weight_decay: 0.0001
+  gradient_clip: 1.0
+  lambda_antisym: 0.02
+  patience_phase1: 10
+  patience_phase2: 7
+  min_delta: 0.002
+  num_workers: 0
+  seed: 42
+  device: auto
+  save_dir: results

@@ -1,0 +1,8 @@
+# ESM-2 35M (480-dim). Roughly 4x the compute of 8M; still laptop-feasible
+# over a long run.
+defaults: base.yaml
+name: mutex-esm2-35m
+
+embedding:
+  esm_model: "35M"
+  batch_size: 16

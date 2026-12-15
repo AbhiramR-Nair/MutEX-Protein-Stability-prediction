@@ -1,214 +1,262 @@
 # MutEX: Physics-Aware Protein Stability Prediction
 
-## Overview
+MutEX predicts the change in protein stability (ΔΔG) caused by **single amino
+acid mutations**. The goal is not only predictive accuracy but
+**thermodynamic consistency**: predictions that obey the antisymmetry of ΔΔG
+rather than merely correlating well with experiment.
 
-MutEX is a machine learning framework for predicting protein stability changes (ΔΔG) caused by **single amino acid mutations**. The core goal of this project is not only to achieve high predictive accuracy, but to ensure that predictions remain **thermodynamically and physically consistent**, specifically by enforcing the **antisymmetry property of ΔΔG**.
-
-This project addresses a key limitation in many existing protein stability predictors: models may fit experimental data well, yet violate fundamental physical laws, making them unreliable for real biological or engineering use.
-
----
-
-## Literature Review
-Recent advances in protein stability prediction have been driven by large-scale experimental datasets and protein language models (PLMs). Early approaches relied on handcrafted structural features and physics-based energy functions, which struggled to generalize across proteins and mutation contexts.
-
-With the emergence of PLMs trained on millions of sequences, several studies have demonstrated that learned sequence embeddings implicitly encode structural and thermodynamic information. Transfer learning from these models has significantly improved ΔΔG prediction performance, even with relatively simple downstream networks.
-
-However, a key limitation in much of the existing literature is the lack of explicit enforcement of physical constraints, particularly antisymmetry of ΔΔG. Many models achieve strong correlation or low RMSE while producing predictions that violate basic thermodynamic principles, limiting their scientific reliability.
-
-Recent work has begun exploring larger datasets and hybrid architectures, but physics-aware learning objectives remain underexplored. MutEX directly addresses this gap by integrating antisymmetry into the training objective itself, rather than treating it as a post hoc evaluation criterion.
-
-## Motivation
-
-Protein stability determines whether a protein folds correctly and functions as intended. Even a single-point mutation can:
-
-* Destabilize folding
-* Reduce biological activity
-* Cause disease or drug resistance
-
-While experimental measurement of mutation effects is the gold standard, it is:
-
-* **Slow** (weeks to months per mutation)
-* **Expensive**
-* **Not scalable** to millions of possible mutations
-
-MutEX aims to solve this by using pretrained **Protein Language Models (PLMs)** and physics-aware training to predict ΔΔG at scale.
+Everything runs offline on a laptop: a reproducible command-line pipeline and
+a local Streamlit app, with no server and no API.
 
 ---
 
-## What is ΔΔG and Why Antisymmetry Matters
+## Quick start
 
-* **ΔG** measures protein folding stability
-* **ΔΔG** measures the change in stability caused by a mutation
+```bash
+git clone https://github.com/AbhiramR-Nair/MutEX-Protein-Stability-prediction.git
+cd MutEX-Protein-Stability-prediction
 
-Interpretation:
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e .
 
-* ΔΔG < 0 → stabilizing mutation
-* ΔΔG > 0 → destabilizing mutation
+# Full pipeline with ESM-2 8M on a cluster-balanced 50k subset
+mutex --config configs/esm_8m.yaml all
 
-### Antisymmetry Principle
+# Then launch the app
+streamlit run app/app.py
+```
 
-If a mutation A → B has ΔΔG = +x, then the reverse mutation B → A must have ΔΔG = −x.
+The pipeline stages also run individually, and each is resumable:
 
-Many ML models violate this constraint, producing physically inconsistent predictions. **MutEX explicitly enforces antisymmetry during training**, ensuring thermodynamic validity by design.
+```bash
+mutex --config configs/esm_8m.yaml download   # fetch K50 from Zenodo
+mutex --config configs/esm_8m.yaml clean      # clean and validate
+mutex --config configs/esm_8m.yaml eda        # exploratory analysis
+mutex --config configs/esm_8m.yaml split      # cluster-level splits + subset
+mutex --config configs/esm_8m.yaml embed      # ESM-2 embeddings (the slow one)
+mutex --config configs/esm_8m.yaml train      # two-phase training
+mutex --config configs/esm_8m.yaml evaluate   # metrics + antisymmetry check
+```
+
+Switch protein language model by config or flag — nothing else changes:
+
+```bash
+mutex --config configs/esm_650m.yaml all
+mutex --config configs/esm_8m.yaml --model model_1 train
+mutex --config configs/esm_8m.yaml --subset-size 0 embed   # 0 means full dataset
+```
+
+See [`docs/PIPELINE.md`](docs/PIPELINE.md) for what each stage does, the
+hardware each ESM size needs, and the configuration reference.
+
+## Repository layout
+
+```
+src/mutex/          the pipeline package
+  config.py         YAML config + ESM-2 model registry
+  data/             download, cleaning, EDA, cluster splitting
+  embeddings/       ESM-2 extraction, derived features, HDF5 store
+  models/           Light Attention, Model 1, Model 2
+  training/         dataset, losses, metrics, two-phase trainer
+  evaluation/       metrics, antisymmetry check, plots
+  cli.py            the `mutex` command
+configs/            one YAML per ESM-2 size
+app/                local Streamlit app (no API)
+results/published_v1/   the original published results, frozen
+notebooks/          the original notebooks, kept for reference
+tests/              unit tests
+docs/PIPELINE.md    pipeline reference
+```
 
 ---
+
+## What ΔΔG is, and why antisymmetry matters
+
+ΔG measures how stable a folded protein is; ΔΔG measures how much a mutation
+changes that.
+
+- ΔΔG < 0 → stabilizing
+- ΔΔG > 0 → destabilizing
+
+If mutation A→B has ΔΔG = +x, the reverse mutation B→A must have ΔΔG = −x.
+Many machine-learning predictors violate this while still reporting strong
+correlation, which makes their predictions physically meaningless for protein
+engineering. **MutEX enforces antisymmetry during training**, through a
+regularisation term in the loss rather than as an afterthought.
 
 ## Dataset
 
-**Source:** K50 dataset (Tsuboyama et al., 2022, Zenodo)
+**Source:** K50 dataset, Tsuboyama et al. (2023), *Mega-scale experimental
+analysis of protein folding stability in biology and design*, Nature
+620:434–444.
 
-**Raw scale:** 851,552 experimentally measured mutations
+851,552 raw measurements are cleaned to **375,560 validated single-point
+mutations**: wild-type rows, multi-mutants and indels are removed, mutation
+notation is standardised by regex, wild-type sequences are reconstructed, and
+every annotation is validated against both sequences.
 
-### Cleaning and Validation
+Sequences are short — 30 to 72 residues, mean 55.
 
-The raw dataset contained:
+### Why cluster-level splitting
 
-* Wild-type (WT) entries
-* Multiple mutations per sample
-* Insertions and deletions
-* Inconsistent mutation annotations
+Random mutation-level splits place homologous proteins in both train and test,
+inflating performance by 10–20 points and hiding the model's inability to
+generalise to unseen folds. MutEX splits at the cluster level, and the
+pipeline asserts that no cluster appears in two splits.
 
-**Cleaning steps included:**
+## Models
 
-* Removing WT entries
-* Retaining only single-point substitutions
-* Excluding insertions/deletions
-* Standardizing mutation notation using regex
-* Verifying WT and mutant residue correctness
+Both variants share a **Light Attention** block whose weights are shared
+across every input stream — the Siamese property that lets one network
+evaluate a mutation in both directions.
 
-**Final dataset:**
+### Model 1 — baseline
 
-* 375,560 validated single-point mutations
-* 11 curated columns
-* Used for embedding extraction and model training
+Wild-type and mutant embeddings, concatenated after shared attention, through
+`2*dim → 512 → 128 → 1`. Antisymmetry is evaluated after training. Strong
+correlation, but physically inconsistent.
 
----
+### Model 2 — physics-aware (selected)
 
-## Exploratory Data Analysis (EDA)
-
-EDA was performed to assess data quality, bias, and modeling risks:
-
-* No missing values or duplicate samples
-* ΔΔG distribution centered near 0 with long tails
-* Destabilizing mutations dominate (~79%), reflecting biological reality
-* Sequence length shows negligible correlation with ΔΔG (Pearson ≈ 0.05)
-* Strong **cluster-level imbalance** across proteins
-
-### Critical Insight: Data Leakage Risk
-
-Random train–test splits lead to homologous proteins appearing in both sets, artificially inflating performance. To prevent this, **cluster-level splitting** was enforced.
+Adds explicit mutation signals: Δ (mutant − wild-type), |Δ|, cosine
+similarity and L2 distance, through `4*dim + 2 → 512 → 256 → 128 → 1`.
+Trained with Huber loss plus an antisymmetry penalty on
+`ΔΔG(WT→Mut) + ΔΔG(Mut→WT)`.
 
 ---
 
-## Protein Language Models (PLMs)
+## Published results (v1)
 
-MutEX uses pretrained **ESM2** models to generate contextual embeddings for both wild-type and mutant sequences. These embeddings capture:
+These are the results of the original training runs. They are preserved
+verbatim in [`results/published_v1/RESULTS.md`](results/published_v1/RESULTS.md),
+which new pipeline runs never overwrite — those write to
+`results/<variant>_esm2_<size>/` instead.
 
-* Local residue environment
-* Long-range interactions
-* Evolutionary constraints
+### Model 2 — ESM-2 650M, the shipped model
 
-PLMs enable learning stability-relevant features directly from sequence data without hand-crafted descriptors.
+| Metric | Test set |
+|---|---|
+| Pearson (PCC) | **0.718** |
+| RMSE | **0.700** kcal/mol |
+| MAE | **0.500** kcal/mol |
+| n | 39,665 |
 
----
+| Antisymmetry | Value |
+|---|---|
+| PCC(forward, −reverse) | **0.812** |
+| Mean bias | 0.3149 kcal/mol |
+| Mean absolute bias | 0.4025 kcal/mol |
 
-## Model Architecture
+### Model 1 — ESM-2 35M baseline
 
-### Two-Phase Training Pipeline
+| Split | PCC | SCC | RMSE | MAE | Accuracy |
+|---|---|---|---|---|---|
+| Train | 0.921 | 0.901 | 0.388 | 0.271 | 0.872 |
+| Validation | 0.650 | 0.649 | 0.888 | 0.668 | 0.800 |
+| Test | 0.705 | 0.658 | 0.700 | 0.514 | 0.810 |
 
-**Phase 1 – Embedding Extraction**
+Antisymmetry: PCC **0.077**, mean bias 1.1286 kcal/mol.
 
-* Generate embeddings for WT and mutant sequences using pretrained ESM2
+**The trade is the whole point.** Model 1 reaches a comparable test
+correlation while scoring 0.077 on antisymmetry — its reverse predictions are
+essentially unrelated to its forward ones. Model 2 gives up a little raw error
+performance and reaches 0.812, making it the only variant whose predictions
+are physically meaningful.
 
-**Phase 2 – Prediction Network**
+Across the six Model 1 variants (three ESM-2 sizes × two hidden
+configurations), antisymmetry correlation never exceeded 0.19.
 
-* Lightweight attention + fully connected layers
-* Regression target: ΔΔG
+> The source spreadsheet for these runs was lost. The numbers above were
+> recovered from the committed evaluation figures and the stored notebook
+> outputs; `results/published_v1/RESULTS.md` documents the provenance of each
+> one, and notes one discrepancy with an earlier version of this README.
 
----
+### A caveat in the v1 pipeline
 
-## Model Variants
-
-### Model Version 1 (Baseline)
-
-* Uses WT and mutant embeddings directly
-* Antisymmetry evaluated post-training
-* High accuracy but physically inconsistent
-
-### Model Version 2 (Physics-Aware)
-
-* Uses averaged embeddings from last 4 PLM layers
-* Derived mutation features:
-
-  * Δ embedding
-  * |Δ| embedding
-  * Cosine similarity
-  * L2 distance
-* **Antisymmetry enforced during training via regularization loss**
-
----
-
-## Results Summary
-
-* Model-1 variants achieve strong Pearson/Spearman correlation but violate antisymmetry
-* Model-2 (MV_2.1.1) achieves:
-
-  * High antisymmetry correlation (~0.86)
-  * Strong reduction in prediction bias
-  * Competitive RMSE and MAE
-
-Although Model-2 sacrifices a small amount of raw error performance, it is the **only model that produces physically meaningful ΔΔG predictions**.
+The v1 embedding code read token index `pos + 1` for a 1-indexed mutation
+position. Because ESM prepends a `<cls>` token, the residue at position *p*
+already sits at token index *p*, so v1 embedded the residue **after** the
+mutated one. The results above are reported as they were produced. The
+rebuilt pipeline fixes this; `embedding.legacy_position_offset: true`
+reproduces the old behaviour for comparison.
 
 ---
 
-## Deployment Architecture
+## The app
 
-* **Client (CPU):** Input parsing and validation via Streamlit
-* **Server (GPU):** ESM2-650M embedding extraction via REST API
-* **Client (CPU):** Feature construction and ΔΔG prediction
-* **Physics check:** Forward and reverse mutation predictions to verify antisymmetry
-* **Output:** Predictions displayed and downloadable as CSV
+```bash
+streamlit run app/app.py
+```
+
+Runs entirely on your machine — ESM-2 and the trained predictor are both
+loaded in-process. The only network access is the one-time ESM-2 weight
+download, cached afterwards.
+
+- Single prediction by mutation code (`A23V`) or by picking a position
+- Batch prediction from a CSV with `sequence` and `mutation` columns
+- Forward and reverse ΔΔG with the antisymmetry bias shown for every prediction
+- CSV export
+
+The model picker lists every checkpoint in `app/` and in `results/*/`, and
+reads the embedding dimension from the checkpoint, so an 8M model and a 650M
+model both work without code changes.
+
+## Hardware
+
+Sequences are short, so throughput rather than VRAM is the constraint.
+Embedding the full dataset is 751,120 ESM forward passes.
+
+| Hardware | ESM-2 650M, full dataset |
+|---|---|
+| Laptop CPU (2 cores) | ~3–4 weeks |
+| RTX 3060 12GB | ~2–4 hours |
+| RTX 4070 | ~1–2 hours |
+
+Training the head is cheap by comparison (~2.8M parameters, minutes once
+embeddings are cached), so plan hardware around the embedding stage. On a
+laptop, use `configs/esm_8m.yaml` with the default subset.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
 
 ---
 
-## Team Contributions
+## Team contributions
 
-* **Data Collection, Cleaning, and EDA:** MS Meenakshi 
+- **Data collection, cleaning and EDA:** MS Meenakshi — dataset acquisition
+  and validation, cleaning and preprocessing, exploratory analysis and bias
+  assessment
+- **Embedding extraction and model training:** Abhiram R — PLM embedding
+  pipeline, feature engineering, model architecture, physics-aware training
+  and evaluation
 
-  * Dataset acquisition and validation
-  * Cleaning and preprocessing
-  * Exploratory data analysis and bias assessment
+## Future scope
 
-* **Embedding Extraction and Model Training:** Abhiram R
-
-  * PLM embedding pipeline
-  * Feature engineering
-  * Model architecture design
-  * Physics-aware training and evaluation
-
----
-
-## Future Scope
-
-* Extend to longer and multi-domain proteins
-* Support multi-point mutation prediction
-* Integrate additional thermodynamic constraints
-
----
+- Longer and multi-domain proteins
+- Multi-point mutation prediction
+- Additional thermodynamic constraints
 
 ## References
-* Pak, M., Dovidchenko, N., Sharma, S., & Ivankov, D. (2023).
-The new mega dataset combined with a deep neural network makes progress in predicting the impact of single mutations on protein stability.
-bioRxiv. https://doi.org/10.1101/2022.12.31.522396
-* Tsuboyama, K., et al. (2022).
-Mega-scale experimental analysis of protein folding stability.
-Zenodo Dataset.
-* H. Dieckhaus,M. Brocidiacono,N.Z. Randolph, & B. Kuhlman,  Transfer learning to leverage larger datasets for improved prediction of protein stability changes,
-Proc. Natl. Acad. Sci. U.S.A. 121 (6) e2314853121, https://doi.org/10.1073/pnas.2314853121 (2024).
-* Lin, Z., Akin, H., Rao, R., Hie, B., Zhu, Z., Lu, W., ... & Rives, A. (2023). Evolutionary-scale prediction of atomic-level protein structure with a language model. Science, 379(6637), 1123-1130. doi.org
 
----
+- Tsuboyama, K., et al. (2023). Mega-scale experimental analysis of protein
+  folding stability in biology and design. *Nature* 620(7973), 434–444.
+  doi:10.1038/s41586-023-06328-6
+- Pak, M., Dovidchenko, N., Sharma, S., & Ivankov, D. (2023). The new mega
+  dataset combined with a deep neural network makes progress in predicting the
+  impact of single mutations on protein stability. *bioRxiv*.
+  doi:10.1101/2022.12.31.522396
+- Dieckhaus, H., Brocidiacono, M., Randolph, N. Z., & Kuhlman, B. (2024).
+  Transfer learning to leverage larger datasets for improved prediction of
+  protein stability changes. *PNAS* 121(6), e2314853121.
+  doi:10.1073/pnas.2314853121
+- Lin, Z., et al. (2023). Evolutionary-scale prediction of atomic-level protein
+  structure with a language model. *Science* 379(6637), 1123–1130.
 
 ## Disclaimer
 
-This project is intended for research and educational purposes. Predictions should not be used directly for clinical or therapeutic decision-making without experimental validation.
+For research and educational use. Predictions should not inform clinical or
+therapeutic decisions without experimental validation.
